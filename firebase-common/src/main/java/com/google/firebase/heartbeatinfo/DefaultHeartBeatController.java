@@ -43,6 +43,8 @@ public class DefaultHeartBeatController implements HeartBeatController, HeartBea
 
   private final Provider<HeartBeatInfoStorage> storageProvider;
 
+  private volatile HeartBeatInfoStorage initializedStorage;
+
   private final Context applicationContext;
 
   private final Provider<UserAgentPublisher> userAgentProvider;
@@ -50,6 +52,23 @@ public class DefaultHeartBeatController implements HeartBeatController, HeartBea
   private final Set<HeartBeatConsumer> consumers;
 
   private final Executor backgroundExecutor;
+
+  private HeartBeatInfoStorage getStorage() {
+    HeartBeatInfoStorage storage = storageProvider.get();
+    initializedStorage = storage;
+    return storage;
+  }
+
+  /**
+   * Closes the underlying storage, releasing any DataStore resources. Should be called when the
+   * associated {@link FirebaseApp} is deleted.
+   */
+  void close() {
+    HeartBeatInfoStorage storage = initializedStorage;
+    if (storage != null) {
+      storage.close();
+    }
+  }
 
   public Task<Void> registerHeartBeat() {
     if (consumers.size() <= 0) {
@@ -64,8 +83,7 @@ public class DefaultHeartBeatController implements HeartBeatController, HeartBea
         backgroundExecutor,
         () -> {
           synchronized (DefaultHeartBeatController.this) {
-            this.storageProvider
-                .get()
+            getStorage()
                 .storeHeartBeat(
                     System.currentTimeMillis(), this.userAgentProvider.get().getUserAgent());
           }
@@ -84,7 +102,7 @@ public class DefaultHeartBeatController implements HeartBeatController, HeartBea
         backgroundExecutor,
         () -> {
           synchronized (DefaultHeartBeatController.this) {
-            HeartBeatInfoStorage storage = this.storageProvider.get();
+            HeartBeatInfoStorage storage = getStorage();
             List<HeartBeatResult> allHeartBeats = storage.getAllHeartBeats();
             storage.deleteAllHeartBeats();
             JSONArray array = new JSONArray();
@@ -148,13 +166,18 @@ public class DefaultHeartBeatController implements HeartBeatController, HeartBea
         .add(Dependency.requiredProvider(UserAgentPublisher.class))
         .add(Dependency.required(backgroundExecutor))
         .factory(
-            c ->
-                new DefaultHeartBeatController(
-                    c.get(Context.class),
-                    c.get(FirebaseApp.class).getPersistenceKey(),
-                    c.setOf(HeartBeatConsumer.class),
-                    c.getProvider(UserAgentPublisher.class),
-                    c.get(backgroundExecutor)))
+            c -> {
+              FirebaseApp app = c.get(FirebaseApp.class);
+              DefaultHeartBeatController controller =
+                  new DefaultHeartBeatController(
+                      c.get(Context.class),
+                      app.getPersistenceKey(),
+                      c.setOf(HeartBeatConsumer.class),
+                      c.getProvider(UserAgentPublisher.class),
+                      c.get(backgroundExecutor));
+              app.addLifecycleEventListener((name, options) -> controller.close());
+              return controller;
+            })
         .build();
   }
 
@@ -162,7 +185,7 @@ public class DefaultHeartBeatController implements HeartBeatController, HeartBea
   @NonNull
   public synchronized HeartBeat getHeartBeatCode(@NonNull String heartBeatTag) {
     long presentTime = System.currentTimeMillis();
-    HeartBeatInfoStorage storage = storageProvider.get();
+    HeartBeatInfoStorage storage = getStorage();
     boolean shouldSendGlobalHB = storage.shouldSendGlobalHeartBeat(presentTime);
     if (shouldSendGlobalHB) {
       storage.postHeartBeatCleanUp();
