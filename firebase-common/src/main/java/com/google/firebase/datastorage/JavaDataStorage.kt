@@ -23,11 +23,17 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.SharedPreferencesMigration
 import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
-import androidx.datastore.preferences.preferencesDataStore
 import com.google.firebase.annotations.concurrent.Background
+import java.io.Closeable
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.runBlocking
 
@@ -55,16 +61,16 @@ import kotlinx.coroutines.runBlocking
  *
  * @hide
  */
-class JavaDataStorage(val context: Context, val name: String) {
+class JavaDataStorage(val context: Context, val name: String) : Closeable {
   /**
    * Used to ensure that there's only ever one call to [editSync] per thread; as to avoid deadlocks.
    */
   private val editLock = ThreadLocal<Boolean>()
 
-  private val Context.dataStore: DataStore<Preferences> by
-    preferencesDataStore(
-      name = name,
-      produceMigrations = { listOf(SharedPreferencesMigration(it, name)) },
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+  private val dataStore: DataStore<Preferences> =
+    PreferenceDataStoreFactory.create(
       corruptionHandler =
         ReplaceFileCorruptionHandler { ex ->
           Log.w(
@@ -73,10 +79,11 @@ class JavaDataStorage(val context: Context, val name: String) {
             ex
           )
           emptyPreferences()
-        }
+        },
+      migrations = listOf(SharedPreferencesMigration(context, name)),
+      scope = scope,
+      produceFile = { File(context.filesDir, "datastore/$name.preferences_pb") }
     )
-
-  private val dataStore = context.dataStore
 
   /**
    * Get data from the datastore _synchronously_.
@@ -221,6 +228,16 @@ class JavaDataStorage(val context: Context, val name: String) {
     } finally {
       editLock.set(false)
     }
+  }
+
+  /**
+   * Cancels the underlying DataStore [CoroutineScope], releasing resources.
+   *
+   * After calling this, the [JavaDataStorage] instance should not be used again. A new instance may
+   * be created for the same file path once this one has been closed.
+   */
+  override fun close() {
+    scope.cancel()
   }
 }
 

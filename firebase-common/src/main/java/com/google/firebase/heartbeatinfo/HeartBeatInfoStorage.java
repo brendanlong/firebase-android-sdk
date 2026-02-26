@@ -289,4 +289,9 @@ class HeartBeatInfoStorage {
   synchronized boolean shouldSendGlobalHeartBeat(long millis) {
     return shouldSendSdkHeartBeat(GLOBAL, millis);
   }
+
+  /** Closes the underlying data store, releasing resources. */
+  void close() {
+    firebaseDataStore.close();
+  }
 }
